@@ -50,7 +50,6 @@ fields:
       text: {}
 
 variables:
-  player: !input player
   speaker: !input speaker
 
 sequence:
@@ -61,17 +60,6 @@ sequence:
           entity_id: !input player
         data:
           source: "{{ speaker }}"
-  # Home Assistant offers play_media only once it sees a device playing, and it
-  # polls Spotify: ask it to look again until it does, for up to 10 s.
-  - repeat:
-      sequence:
-        - delay: 1
-        - action: homeassistant.update_entity
-          target:
-            entity_id: !input player
-      until: >-
-        {{ state_attr(player, 'supported_features') | int(0) > 2048
-           or repeat.index >= 10 }}
   - action: media_player.play_media
     target:
       entity_id: !input player
