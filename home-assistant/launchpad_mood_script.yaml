@@ -35,8 +35,12 @@ blueprint:
           filter:
             - domain: light
 
-# A mood pressed while the last one is starting wins.
-mode: restart
+# Queued, not restarted: a media key pressed while a playlist starts waits for
+# it instead of cancelling it, and each volume press reads the one before it.
+# Moods queue too, so the last one pressed still ends up playing.
+mode: queued
+max: 20
+max_exceeded: silent
 
 fields:
   playlist:
