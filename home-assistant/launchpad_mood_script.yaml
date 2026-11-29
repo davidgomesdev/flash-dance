@@ -1,10 +1,12 @@
 # What a playlist mood runs: Spotify plays the playlist on a speaker, and the
 # Launchpad shows the effect, if the mood has one. The Launchpad moods blueprint
-# calls it with `playlist` and `effect`.
+# calls it with `playlist` and `effect`, and with `media` for the media keys:
+# the arrows while Session shows the moods.
 blueprint:
   name: Launchpad mood script
   description: >-
-    Plays a Spotify playlist on a speaker and sets a Launchpad effect. Pick the
+    Plays a Spotify playlist on a speaker and sets a Launchpad effect, or, given
+    a media key, turns the volume up or down by 10 or skips a track. Pick the
     script made from this as the Launchpad moods automation's mood script. Needs
     Spotify Premium.
   domain: script
@@ -39,8 +41,7 @@ mode: restart
 fields:
   playlist:
     name: Playlist
-    description: A Spotify playlist, as a URI or a link.
-    required: true
+    description: A Spotify playlist, as a URI or a link. Ignored with a media key.
     selector:
       text: {}
   effect:
@@ -49,10 +50,43 @@ fields:
     selector:
       text: {}
 
+  media:
+    name: Media key
+    description: Instead of a playlist; empty plays the playlist.
+    selector:
+      select:
+        options:
+          - volume_up
+          - volume_down
+          - previous
+          - next
+
 variables:
   speaker: !input speaker
+  player: !input player
 
 sequence:
+  - variables:
+      media: "{{ media | default('') }}"
+  - if: "{{ media in ['volume_up', 'volume_down'] }}"
+    then:
+      # To the next ten, from 0 to 100: 37 goes to 40 or 30, 40 to 50 or 30.
+      - action: media_player.volume_set
+        target:
+          entity_id: "{{ player }}"
+        data:
+          volume_level: >-
+            {% set tenths = (state_attr(player, 'volume_level') | float(0) * 100) | round / 10 %}
+            {% set level = (tenths | round(0, 'floor') + 1) if media == 'volume_up'
+                           else (tenths | round(0, 'ceil') - 1) %}
+            {{ ([0, level, 10] | sort)[1] / 10 }}
+      - stop: Volume set
+  - if: "{{ media in ['previous', 'next'] }}"
+    then:
+      - action: "media_player.media_{{ media }}_track"
+        target:
+          entity_id: "{{ player }}"
+      - stop: Track skipped
   - if: "{{ speaker != '' }}"
     then:
       - action: media_player.select_source
