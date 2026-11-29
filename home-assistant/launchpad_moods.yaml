@@ -8,7 +8,8 @@ blueprint:
   name: Launchpad moods
   description: >-
     Puts moods on the Launchpad's Session button: scenes, scripts and playlists.
-    Runs the one pressed. Scenes and scripts come first, from the top left, named after
+    Runs the one pressed. While the moods show, the arrows are media keys for the
+    mood script: up / down volume, left / right previous / next track. Scenes and scripts come first, from the top left, named after
     the entity; then the playlists, each where its `row` says or after the last pad.
   domain: automation
   source_url: https://github.com/davidgomesdev/flash-dance/blob/main/home-assistant/launchpad_moods.yaml
@@ -26,8 +27,9 @@ blueprint:
       name: Mood script
       description: >-
         Run for a playlist pad, with the variables `playlist` and `effect` (empty
-        when the pad has none): a script made from the Launchpad mood script
-        blueprint, or your own.
+        when the pad has none), and for an arrow with `media`: `volume_up`,
+        `volume_down`, `previous` or `next`. A script made from the Launchpad mood
+        script blueprint, or your own.
       default: ""
       selector:
         entity:
@@ -110,6 +112,11 @@ triggers:
     not_from: [unavailable, unknown]
     not_to: [unavailable, unknown]
     id: press
+  - trigger: state
+    entity_id: event.launchpad_media
+    not_from: [unavailable, unknown]
+    not_to: [unavailable, unknown]
+    id: media
 
 variables:
   targets: !input targets
@@ -169,6 +176,17 @@ actions:
                   {% endif %}
                 {% endfor %}
                 {{ ns.list | to_json }}
+      - conditions:
+          - condition: trigger
+            id: media
+          - "{{ mood_script != '' }}"
+        sequence:
+          - action: script.turn_on
+            target:
+              entity_id: "{{ mood_script }}"
+            data:
+              variables:
+                media: "{{ trigger.to_state.attributes.event_type }}"
       - conditions:
           - condition: trigger
             id: press

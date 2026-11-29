@@ -5,7 +5,9 @@
 //! - **User** (top row, rightmost) opens the picker; tap a lit pad to choose.
 //! - **Session** (top row, fifth) shows the [`Mood`]s someone else named; tap one
 //!   and the effect stops, the mood's pad pulsing for a few seconds. Session again
-//!   goes back to the effect, if one is still showing.
+//!   goes back to the effect, if one is still showing. While the moods show, the
+//!   arrows are media keys instead: up / down volume, left / right previous / next
+//!   track, each reported as a [`Media`] and leaving the moods up.
 //! - **Up / down** change brightness. No on-screen indicator: the whole grid gets
 //!   brighter or dimmer, which is the indicator.
 //! - **Left / right** change speed. The right column shows it, blue below 1x,
@@ -671,6 +673,42 @@ fn nudge(button: Pad) -> Option<Nudge> {
     }
 }
 
+/// A media key: what the arrows report while Session shows the moods.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Media {
+    VolumeUp,
+    VolumeDown,
+    Previous,
+    Next,
+}
+
+impl Media {
+    /// Its name, as Home Assistant's event type.
+    pub fn name(self) -> &'static str {
+        match self {
+            Media::VolumeUp => "volume_up",
+            Media::VolumeDown => "volume_down",
+            Media::Previous => "previous",
+            Media::Next => "next",
+        }
+    }
+
+    pub const ALL: [Media; 4] = [
+        Media::VolumeUp,
+        Media::VolumeDown,
+        Media::Previous,
+        Media::Next,
+    ];
+}
+
+/// The arrows as media keys, in the same order as [`nudge`]: up, down, left, right.
+fn media(button: Pad) -> Option<Media> {
+    (0..4)
+        .map(Pad::top)
+        .zip(Media::ALL)
+        .find_map(|(arrow, key)| (arrow == button).then_some(key))
+}
+
 /// Steps an index within `len`, returning `None` when it is already at the end so
 /// the caller can stay quiet rather than reprinting a setting that did not move.
 fn step(index: usize, by: i32, len: usize) -> Option<usize> {
@@ -738,6 +776,8 @@ pub enum Report {
     /// Stop/Solo/Mute was tapped: pressed and let go before [`HOLD`]. The session
     /// carries on; holding it is what quits.
     Stop,
+    /// An arrow pressed while Session shows the moods.
+    Media(Media),
 }
 
 /// A pad someone else names and colours, Home Assistant most likely, for
@@ -856,13 +896,21 @@ impl<'a> MoodMode<'a> {
                 *rgb = mood.rgb;
             }
         }
-        pad.set_all(grid(&picture).lights().map(|(p, light)| {
-            if Some(p) == glowing {
-                (p, Light::Pulse(3))
-            } else {
-                (p, light)
-            }
-        }))?;
+        // The arrows lit too: they are the media keys while the moods show. `run`
+        // has them lit already; the panel and dark turn them off on the way out.
+        let arrows = (0..4).map(|i| (Pad::top(i), Light::Rgb(30, 30, 30)));
+        pad.set_all(
+            grid(&picture)
+                .lights()
+                .map(|(p, light)| {
+                    if Some(p) == glowing {
+                        (p, Light::Pulse(3))
+                    } else {
+                        (p, light)
+                    }
+                })
+                .chain(arrows),
+        )?;
         self.drawn = Some((list, glowing));
         Ok(())
     }
@@ -967,6 +1015,13 @@ pub fn run(
                 continue;
             };
             if button == quit_button() {
+                continue;
+            }
+            if moods.on
+                && let Some(key) = media(button)
+            {
+                tracing::info!("{} pressed", key.name());
+                report(Report::Media(key));
                 continue;
             }
             match nudge(button) {
@@ -1147,7 +1202,10 @@ fn canvas(
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
         if let Some(next) = next {
-            moods.on = false;
+            if moods.on {
+                moods.on = false;
+                pad.set_all(arrows_off())?;
+            }
             scrolling = Some((glyphs(&next.text), now));
         }
         if let Some(name) = moods.remote(now) {
@@ -1183,7 +1241,13 @@ fn canvas(
                 } else if painting {
                     moods.on = false;
                     shown = None;
+                    pad.set_all(arrows_off())?;
                 }
+            } else if moods.on
+                && let Some(key) = media(button)
+            {
+                tracing::info!("{} pressed", key.name());
+                report(Report::Media(key));
             } else if moods.on
                 && let Some(name) = moods.press(button, now)
             {
@@ -1213,6 +1277,11 @@ fn canvas(
         }
     }
     Ok(())
+}
+
+/// The arrows dark again, for the panel and dark leaving the moods.
+fn arrows_off() -> impl Iterator<Item = (Pad, Light)> {
+    (0..4).map(|i| (Pad::top(i), Light::Off))
 }
 
 /// 0..=255 RGB as the grid stores it. Ordinary RGB is already gamma-encoded, and
@@ -1260,6 +1329,19 @@ mod tests {
         for effect in EFFECTS {
             let option = format!("- {}\n", effect.name());
             assert!(blueprint.contains(&option), "missing {:?}", effect.name());
+        }
+    }
+
+    #[test]
+    fn the_arrows_are_media_keys_and_both_blueprints_know_them() {
+        assert_eq!(media(Pad::top(0)), Some(Media::VolumeUp));
+        assert_eq!(media(Pad::top(1)), Some(Media::VolumeDown));
+        assert_eq!(media(Pad::top(2)), Some(Media::Previous));
+        assert_eq!(media(Pad::top(3)), Some(Media::Next));
+        assert_eq!(media(SESSION), None);
+        let script = include_str!("../../home-assistant/launchpad_mood_script.yaml");
+        for key in Media::ALL {
+            assert!(script.contains(&format!("- {}\n", key.name())), "{:?}", key);
         }
     }
 

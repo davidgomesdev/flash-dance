@@ -104,6 +104,9 @@ off. Home Assistant gets one device, **Launchpad**, with:
   with the pad's `x`, `y` (from the top left) and the press velocity.
 - **Mood**, an event entity (`event.launchpad_mood`) whose event type is the
   name of the mood pressed — there once Home Assistant has listed moods.
+- **Media**, an event entity (`event.launchpad_media`) firing `volume_up`,
+  `volume_down`, `previous` or `next` when an arrow is pressed while Session
+  shows the moods.
 
 To paint the panel, publish `{"pad": [x, y], "rgb": [r, g, b]}`, or a list of
 them, to `flash-dance/grid/set` — from an automation, with `mqtt.publish`. The
@@ -128,6 +131,9 @@ effect — the light stays on with no effect — pulses its pad for 5 s and fire
 `event.launchpad_mood` with the mood's name as the event type.
 A playlist mood from the blueprint also scrolls its name across the grid once,
 then shows its effect, or the panel if it has none.
+While the moods show, the four arrows are media keys and leave the moods up:
+up / down turn the volume up or down by 10 (0 to 100), left / right go to the
+previous / next track. The moods blueprint hands them to its mood script.
 
 **The easy way:** two blueprints, imported into Home Assistant from their links.
 

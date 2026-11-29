@@ -13,6 +13,9 @@
 //! - an **event** entity, `event.launchpad_stop`, firing `press` when Stop/Solo/Mute
 //!   is tapped. Holding it ends an effect instead, back to the panel, which the
 //!   light reports.
+//! - an **event** entity, `event.launchpad_media`, firing `volume_up`,
+//!   `volume_down`, `previous` or `next` when an arrow is pressed while Session
+//!   shows the moods.
 //!
 //! HA lists the moods, retained, on [`MOODS_SET`]: `[{"pad": [x, y], "name": …,
 //! "rgb": [r, g, b]}]`. Their names are the mood entity's event types, so a new
@@ -35,7 +38,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use flash_dance::Event;
-use flash_dance_effects::{Mood, Report};
+use flash_dance_effects::{Media, Mood, Report};
 use rumqttc::{AsyncClient, Event as Mqtt, LastWill, MqttOptions, Outgoing, Packet, QoS};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -56,6 +59,7 @@ const GRID: &str = "flash-dance/grid/set";
 const MOODS_SET: &str = "flash-dance/moods/set";
 const MOOD: &str = "flash-dance/mood";
 const STOP: &str = "flash-dance/stop";
+const MEDIA: &str = "flash-dance/media";
 const MARQUEE_SET: &str = "flash-dance/marquee/set";
 const DISCOVERY: &str = "homeassistant/device/flash_dance/config";
 /// HA's birth message: `online` here means it has (re)started and wants discovery again.
@@ -228,6 +232,9 @@ pub async fn run(options: MqttOptions, mut stop: oneshot::Receiver<()>) {
                 }
                 Report::Stop => {
                     publish(&client, STOP, false, json!({"event_type": "press"}).to_string());
+                }
+                Report::Media(key) => {
+                    publish(&client, MEDIA, false, json!({"event_type": key.name()}).to_string());
                 }
                 Report::Showing(_) => {}
             },
@@ -487,6 +494,13 @@ fn discovery(effects: &[String], sources: &[String], moods: &[String]) -> Value 
             "state_topic": STOP,
             "event_types": ["press"],
         },
+        "media": {
+            "platform": "event",
+            "unique_id": "flash_dance_media",
+            "name": "Media",
+            "state_topic": MEDIA,
+            "event_types": Media::ALL.map(Media::name),
+        },
     });
     if !sources.is_empty() {
         components["source"] = json!({
@@ -624,6 +638,10 @@ mod tests {
         assert!(config["components"].get("source").is_none());
         assert!(config["components"].get("mood").is_none());
         assert_eq!(config["components"]["stop"]["state_topic"], STOP);
+        assert_eq!(
+            config["components"]["media"]["event_types"],
+            json!(["volume_up", "volume_down", "previous", "next"])
+        );
         assert_eq!(config["device"]["sw_version"], env!("CARGO_PKG_VERSION"));
         let full = discovery(&effects, &["mic".into()], &["Party".into()]);
         assert!(full["components"]["source"].is_object());
