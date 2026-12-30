@@ -149,7 +149,6 @@ pub async fn run(options: MqttOptions, mut stop: oneshot::Receiver<()>) {
                         Some(Command::On(effect)) => {
                             let effect = effect.unwrap_or_else(|| last.clone());
                             tracing::info!("Home Assistant: on, {effect}");
-                            let source = source.clone();
                             // `start` joins the old session, which can take a frame.
                             let started = tokio::task::spawn_blocking(move || {
                                 // HA sends "on" to a light already on (scenes do);
@@ -158,7 +157,7 @@ pub async fn run(options: MqttOptions, mut stop: oneshot::Receiver<()>) {
                                     tracing::debug!("{effect} is already showing; left alone");
                                     return Ok(());
                                 }
-                                runner::start(&effect, Some(&source)).map(drop)
+                                runner::start(&effect).map(drop)
                             });
                             if let Ok(Err(error)) = started.await {
                                 tracing::error!("{error}");
@@ -167,10 +166,9 @@ pub async fn run(options: MqttOptions, mut stop: oneshot::Receiver<()>) {
                         }
                         Some(Command::Marquee { text, then }) => {
                             tracing::info!("Home Assistant: marquee");
-                            let source = source.clone();
                             // Like "on": it may start a session, joining the old one.
                             let shown = tokio::task::spawn_blocking(move || {
-                                runner::marquee(&text, then.as_deref(), Some(&source))
+                                runner::marquee(&text, then.as_deref())
                             });
                             if let Ok(Err(error)) = shown.await {
                                 tracing::error!("{error}");
@@ -184,6 +182,7 @@ pub async fn run(options: MqttOptions, mut stop: oneshot::Receiver<()>) {
                         }
                         Some(Command::Source(name)) if sources.contains(&name) => {
                             tracing::info!("Home Assistant: audio source {name}");
+                            runner::set_source(&name);
                             source = name;
                             publish(&client, SOURCE_STATE, true, source.clone());
                         }
@@ -246,9 +245,7 @@ pub async fn run(options: MqttOptions, mut stop: oneshot::Receiver<()>) {
                 if found != sources {
                     tracing::info!(?found, "audio sources changed");
                     sources = found;
-                    if !sources.contains(&source) {
-                        source = sources.first().cloned().unwrap_or_default();
-                    }
+                    source = runner::current_source(&sources).cloned().unwrap_or_default();
                     announce(&client, &sources, &source, &moods);
                 }
             }
@@ -271,6 +268,13 @@ pub async fn run(options: MqttOptions, mut stop: oneshot::Receiver<()>) {
                     let said = if answers { "online" } else { "offline" };
                     publish(&client, LAUNCHPAD, true, said.to_string());
                     connected = Some(answers);
+                }
+                // The page can pick a source too.
+                if let Some(current) = runner::current_source(&sources)
+                    && *current != source
+                {
+                    source = current.clone();
+                    publish(&client, SOURCE_STATE, true, source.clone());
                 }
                 // A failure is logged by the session itself, when it happens.
                 if published.as_ref() != Some(&status) {
