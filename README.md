@@ -71,6 +71,9 @@ is the very session the `effects` binary runs, on a thread of its own. Only one
 runs at a time, because the Launchpad has one MIDI port.
 
 The one setting on the page is which audio source the sound effects listen to.
+The server keeps one choice, shared with Home Assistant and used from the next
+effect started. It is forgotten on restart: set `FLASH_DANCE_SOURCE` to any part
+of a source name (`alsa_input`, say) to choose what it starts with.
 Speed and brightness are deliberately missing: they belong on the device's arrow
 buttons, where your hands already are.
 

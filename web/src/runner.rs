@@ -32,6 +32,9 @@ static MARQUEE: Mutex<Option<Marquee>> = Mutex::new(None);
 /// Who hears the button events and mood presses of whatever session is running.
 static LISTENER: Mutex<Option<UnboundedSender<Report>>> = Mutex::new(None);
 
+/// The source picked on the page or in Home Assistant, see [`source`].
+static SOURCE: Mutex<Option<String>> = Mutex::new(None);
+
 /// The last error listing audio sources, so [`sources`] warns only when it changes.
 static SOURCES_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
@@ -62,10 +65,10 @@ struct Running {
     /// A session alive [`RETRY`] after this has connected: a missing Launchpad
     /// fails within milliseconds.
     started: Instant,
-    /// What was started, by name, and its audio source: what the supervisor tries
+    /// What was started, by name: what the supervisor tries
     /// again when the session failed, so a Launchpad plugged back in comes back to
     /// it — dark stays dark — rather than to the panel.
-    wanted: (String, Option<String>),
+    wanted: String,
 }
 
 fn running() -> MutexGuard<'static, Option<Running>> {
@@ -135,8 +138,32 @@ pub fn effects() -> Vec<EffectInfo> {
         .collect()
 }
 
-/// Capture sources, system sound first — that is what most people want to see the
-/// sound effects react to.
+/// Sets the source the sound effects listen to, from the next effect started.
+pub fn set_source(name: &str) {
+    tracing::info!("audio source {name}");
+    *lock(&SOURCE) = Some(name.to_string());
+}
+
+/// What the sound effects are to listen to, by any part of its name: the one
+/// picked, else `FLASH_DANCE_SOURCE`, else `None` for the library's default.
+fn source() -> Option<String> {
+    lock(&SOURCE)
+        .clone()
+        .or_else(|| std::env::var("FLASH_DANCE_SOURCE").ok())
+        .filter(|source| !source.is_empty())
+}
+
+/// The name in `names` an effect started now would listen to, given that they are
+/// in [`sources`]' order.
+pub fn current_source(names: &[String]) -> Option<&String> {
+    let wanted = source();
+    wanted
+        .and_then(|wanted| names.iter().find(|name| name.contains(&wanted)))
+        .or_else(|| names.first())
+}
+
+/// Capture sources, the one [`source`] names first, so the page shows it selected,
+/// then system sound — what most people want to see the effects react to.
 pub fn sources() -> Vec<SourceInfo> {
     let listed = flash_dance_audio::sources().map_err(|error| error.to_string());
     // Said once per change: the bridge rescans every 30 s, and a machine with no
@@ -154,7 +181,14 @@ pub fn sources() -> Vec<SourceInfo> {
             monitor: source.monitor,
         })
         .collect();
-    sources.sort_by_key(|source| !source.monitor);
+    // Found before sorting: `Audio::open` takes the first match as listed.
+    let chosen = source().and_then(|wanted| {
+        sources
+            .iter()
+            .find(|source| source.name.contains(&wanted))
+            .map(|source| source.name.clone())
+    });
+    sources.sort_by_key(|source| (Some(&source.name) != chosen.as_ref(), !source.monitor));
     sources
 }
 
@@ -179,28 +213,22 @@ fn news(last: &mut Option<String>, error: Option<&String>) -> Option<News> {
 
 /// Starts an effect by its exact name, the panel as [`PANEL`] or the dark grid as
 /// [`DARK`], stopping whatever
-/// was running first. `source` is the audio source for the sound effects; the
-/// others ignore it.
-pub fn start(name: &str, source: Option<&str>) -> Result<Status, String> {
+/// was running first.
+pub fn start(name: &str) -> Result<Status, String> {
     let mut running = running();
-    start_on(&mut running, name, source, false)?;
+    start_on(&mut running, name, false)?;
     Ok(state(&running))
 }
 
 /// [`start`], under the lock the caller holds. `retry` is the supervisor trying
 /// again after a failure, which says so at debug rather than info.
-fn start_on(
-    running: &mut Option<Running>,
-    name: &str,
-    source: Option<&str>,
-    retry: bool,
-) -> Result<(), String> {
+fn start_on(running: &mut Option<Running>, name: &str, retry: bool) -> Result<(), String> {
     let effect = EFFECTS.into_iter().find(|effect| effect.name() == name);
     if effect.is_none() && name != PANEL && name != DARK {
         tracing::warn!("cannot start {name:?}: there is no such effect");
         return Err(format!("there is no effect called {name:?}"));
     }
-    let source = source.filter(|s| !s.is_empty()).map(String::from);
+    let source = source();
 
     halt(running);
     if retry {
@@ -214,7 +242,7 @@ fn start_on(
 
     let stop = Arc::new(AtomicBool::new(false));
     let dark = name == DARK;
-    let wanted = (name.to_string(), source.clone());
+    let wanted = name.to_string();
     let showing = Arc::new(Mutex::new(Status::Running(match effect {
         Some(effect) => effect.name().to_string(),
         None => name.to_string(),
@@ -285,14 +313,14 @@ fn start_on(
 
 /// Presses a mood as if on the device, starting a session on the first effect if
 /// none is running: the session is what shows it, and what tells Home Assistant.
-pub fn press_mood(name: &str, source: Option<&str>) -> Result<Status, String> {
+pub fn press_mood(name: &str) -> Result<Status, String> {
     if !lock(&MOODS).list.iter().any(|s| s.name == name) {
         tracing::warn!("cannot press {name:?}: there is no such mood");
         return Err(format!("there is no mood called {name:?}"));
     }
     tracing::info!("pressing mood {name}");
     if !matches!(status(), Status::Running(_) | Status::Mood(_)) {
-        start(EFFECTS[0].name(), source)?;
+        start(EFFECTS[0].name())?;
     }
     lock(&MOODS).pressed = Some(name.to_string());
     Ok(Status::Mood(name.to_string()))
@@ -302,7 +330,7 @@ pub fn press_mood(name: &str, source: Option<&str>) -> Result<Status, String> {
 /// without one, the panel. The running effect session shows it, keeping its speed
 /// and brightness; with none running (idle, the panel) one starts, on `then` or
 /// the first effect. Without `then` the panel session shows it, starting if needed.
-pub fn marquee(text: &str, then: Option<&str>, source: Option<&str>) -> Result<Status, String> {
+pub fn marquee(text: &str, then: Option<&str>) -> Result<Status, String> {
     if text.trim().is_empty() {
         return Err("there is no text to scroll".to_string());
     }
@@ -320,11 +348,11 @@ pub fn marquee(text: &str, then: Option<&str>, source: Option<&str>) -> Result<S
         // Neither the panel nor the dark grid is an effect session to show it on.
         Some(_) if matches!(status(), Status::Running(name) if name != PANEL && name != DARK) => {}
         Some(effect) => {
-            start(effect.name(), source)?;
+            start(effect.name())?;
         }
         None if matches!(status(), Status::Running(name) if name == PANEL) => {}
         None => {
-            start(PANEL, source)?;
+            start(PANEL)?;
         }
     }
     tracing::info!(then = then.map(|e| e.name()), "marquee {text:?}");
@@ -340,7 +368,7 @@ pub fn marquee(text: &str, then: Option<&str>, source: Option<&str>) -> Result<S
 pub fn dark() -> Status {
     let mut running = running();
     // Like the panel, it cannot fail to be found, only to connect.
-    let _ = start_on(&mut running, DARK, None, false);
+    let _ = start_on(&mut running, DARK, false);
     state(&running)
 }
 
@@ -348,7 +376,7 @@ pub fn dark() -> Status {
 pub fn stop() -> Status {
     let mut running = running();
     // The panel cannot fail to be found, only to connect, and that is the status.
-    let _ = start_on(&mut running, PANEL, None, false);
+    let _ = start_on(&mut running, PANEL, false);
     state(&running)
 }
 
@@ -396,25 +424,25 @@ fn look_after(running: &mut Option<Running>) {
     // Ended: how is already logged by the session, except a crash. A failure —
     // no Launchpad, most often — tries the same again; one that ended on purpose
     // or crashed goes to the panel, and so does boot, where nothing ended.
-    let (name, source) = match running
+    let name = match running
         .take()
         .map(|ended| (ended.wanted, ended.thread.join()))
     {
         Some((wanted, Ok(Err(_)))) => wanted,
         Some((_, Ok(Ok(())))) => {
             tracing::info!("back to the panel");
-            (PANEL.to_string(), None)
+            PANEL.to_string()
         }
         Some((_, Err(_))) => {
             tracing::error!("the session crashed; back to the panel");
             *lock(&FAILURE) = Some(("the session".to_string(), "it crashed".to_string()));
-            (PANEL.to_string(), None)
+            PANEL.to_string()
         }
-        None => (PANEL.to_string(), None),
+        None => PANEL.to_string(),
     };
     // A retry says so at debug in `start_on`.
     let retry = lock(&FAILURE).is_some();
-    let _ = start_on(running, &name, source.as_deref(), retry);
+    let _ = start_on(running, &name, retry);
 }
 
 /// Stops the supervisor, then the session, so its `Drop` releases the device and

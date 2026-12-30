@@ -85,32 +85,33 @@ pub async fn list_sources() -> Result<Vec<SourceInfo>, ServerFnError> {
 }
 
 #[server]
+pub async fn set_source(source: String) -> Result<(), ServerFnError> {
+    crate::runner::set_source(&source);
+    Ok(())
+}
+
+#[server]
 pub async fn list_moods() -> Result<Vec<MoodInfo>, ServerFnError> {
     Ok(crate::runner::moods())
 }
 
 #[server]
-pub async fn press_mood(mood: String, source: String) -> Result<Status, ServerFnError> {
+pub async fn press_mood(mood: String) -> Result<Status, ServerFnError> {
     tracing::debug!("website: press mood {mood}");
-    crate::runner::press_mood(&mood, Some(source.as_str())).map_err(ServerFnError::new)
+    crate::runner::press_mood(&mood).map_err(ServerFnError::new)
 }
 
 #[server]
-pub async fn start_effect(effect: String, source: String) -> Result<Status, ServerFnError> {
+pub async fn start_effect(effect: String) -> Result<Status, ServerFnError> {
     tracing::debug!("website: start {effect}");
-    crate::runner::start(&effect, Some(source.as_str())).map_err(ServerFnError::new)
+    crate::runner::start(&effect).map_err(ServerFnError::new)
 }
 
 /// Scrolls `text` once, then `effect` if given, else what was showing.
 #[server]
-pub async fn show_marquee(
-    text: String,
-    effect: Option<String>,
-    source: String,
-) -> Result<Status, ServerFnError> {
+pub async fn show_marquee(text: String, effect: Option<String>) -> Result<Status, ServerFnError> {
     tracing::debug!("website: marquee");
-    crate::runner::marquee(&text, effect.as_deref(), Some(source.as_str()))
-        .map_err(ServerFnError::new)
+    crate::runner::marquee(&text, effect.as_deref()).map_err(ServerFnError::new)
 }
 
 #[server]
@@ -161,7 +162,10 @@ pub fn App() -> impl IntoView {
 fn Console() -> impl IntoView {
     let effects = OnceResource::new(list_effects());
     let sources = OnceResource::new(list_sources());
-    let (source, set_source) = signal(String::new());
+    let pick_source = Action::new(|source: &String| {
+        let source = source.clone();
+        async move { set_source(source).await }
+    });
 
     let status = Resource::new(
         || (),
@@ -170,12 +174,12 @@ fn Console() -> impl IntoView {
     // Polled with the status: Home Assistant can change the list at any time.
     let moods = Resource::new(|| (), |_| async { list_moods().await.unwrap_or_default() });
     let start = Action::new(move |effect: &String| {
-        let (effect, source) = (effect.clone(), source.get_untracked());
-        async move { start_effect(effect, source).await }
+        let effect = effect.clone();
+        async move { start_effect(effect).await }
     });
     let press = Action::new(move |mood: &String| {
-        let (mood, source) = (mood.clone(), source.get_untracked());
-        async move { press_mood(mood, source).await }
+        let mood = mood.clone();
+        async move { press_mood(mood).await }
     });
     let stop = Action::new(|(): &()| async { stop_effect().await });
     let (text, set_text) = signal(String::new());
@@ -183,8 +187,8 @@ fn Console() -> impl IntoView {
     let (then, set_then) = signal(String::new());
     let marquee = Action::new(move |(): &()| {
         let then = Some(then.get_untracked()).filter(|t| !t.is_empty());
-        let (text, source) = (text.get_untracked(), source.get_untracked());
-        async move { show_marquee(text, then, source).await }
+        let text = text.get_untracked();
+        async move { show_marquee(text, then).await }
     });
     // Which of the device's two modes the page shows, as User and Session do there.
     let (on_moods, set_on_moods) = signal(false);
@@ -241,7 +245,9 @@ fn Console() -> impl IntoView {
                             <select
                                 id="source"
                                 disabled=empty
-                                on:change:target=move |ev| set_source.set(ev.target().value())
+                                on:change:target=move |ev| {
+                                    pick_source.dispatch(ev.target().value());
+                                }
                             >
                                 {listed
                                     .into_iter()
